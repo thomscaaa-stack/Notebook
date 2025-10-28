@@ -115,7 +115,7 @@ export default function LiquidEther({
 
     const paletteTex = makePaletteTexture(colors);
     // Hard-code transparent background vector (alpha 0)
-    const bgVec4: THREE.Vector4 = new THREE.Vector4(0, 0, 0, 0);
+    const bgVec4 = new THREE.Vector4(0, 0, 0, 0);
 
     class CommonClass {
       width = 0;

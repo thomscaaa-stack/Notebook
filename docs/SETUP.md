@@ -397,6 +397,131 @@ Look for `Index Scan using idx_embeddings_vector` in output.
 
 ---
 
+## Step 10: Add Document Upload Support (Migration 002)
+
+This migration adds file upload functionality, allowing users to upload PDF, Word, Excel, PowerPoint, and text files.
+
+### Run the Migration
+
+1. Go to **Supabase Dashboard** → **SQL Editor**
+2. Click **"New Query"**
+3. Copy and paste the entire contents of `/supabase/migrations/002_add_documents.sql`
+4. Click **"Run"** (or press Cmd/Ctrl + Enter)
+
+**What this migration does**:
+- ✅ Extends `notes` table with document support columns
+- ✅ Creates Storage bucket for uploaded files (10MB limit)
+- ✅ Sets up Storage policies for file access
+- ✅ Creates helper views for querying documents
+- ✅ Adds automatic cleanup when documents are deleted
+
+### Set Up Supabase Storage Bucket
+
+The migration creates the storage bucket automatically via SQL. To verify or configure it manually:
+
+1. Go to **Storage** in your Supabase dashboard
+2. You should see a **`documents`** bucket
+3. Click on it to verify settings:
+   - **Public**: No (private by default)
+   - **File size limit**: 10 MB
+   - **Allowed MIME types**: PDF, DOCX, XLSX, PPTX, DOC, XLS, PPT, TXT
+
+If the bucket wasn't created automatically, create it manually:
+1. Click **"New bucket"**
+2. Name: `documents`
+3. Public: **No**
+4. File size limit: `10485760` (10MB)
+5. Allowed MIME types: Add all document types listed above
+
+### Install Required NPM Packages
+
+For text extraction from uploaded documents:
+
+```bash
+cd note-ai-app
+
+# Install text extraction libraries
+npm install pdf-parse mammoth xlsx pptxgenjs
+npm install --save-dev @types/pdf-parse
+```
+
+**Package purposes**:
+- `pdf-parse` - Extract text from PDF files
+- `mammoth` - Extract text from Word documents (.docx)
+- `xlsx` - Extract text from Excel spreadsheets (.xlsx)
+- `pptxgenjs` - Work with PowerPoint files (.pptx)
+
+### Verify Migration Success
+
+Run these queries in **SQL Editor** to verify:
+
+```sql
+-- Check new columns exist
+SELECT column_name, data_type
+FROM information_schema.columns
+WHERE table_name = 'notes'
+AND column_name IN ('type', 'file_type', 'file_url', 'original_filename');
+
+-- Check storage bucket exists
+SELECT id, name, public, file_size_limit
+FROM storage.buckets
+WHERE id = 'documents';
+
+-- Check storage policies exist
+SELECT policyname
+FROM pg_policies
+WHERE tablename = 'objects'
+AND schemaname = 'storage'
+AND policyname LIKE '%documents%';
+```
+
+Expected results:
+- 5 new columns in `notes` table
+- 1 storage bucket named `documents`
+- 4 storage policies (insert, select, update, delete)
+
+### Troubleshooting
+
+**Issue**: Storage bucket not created
+
+**Solution**: Create it manually via Dashboard (see "Set Up Supabase Storage Bucket" above)
+
+---
+
+**Issue**: Storage policies failing
+
+**Solution**: Run these manually in SQL Editor:
+
+```sql
+-- Allow uploads
+CREATE POLICY "Allow public uploads to documents bucket"
+ON storage.objects FOR INSERT
+WITH CHECK (bucket_id = 'documents');
+
+-- Allow reads
+CREATE POLICY "Allow public reads from documents bucket"
+ON storage.objects FOR SELECT
+USING (bucket_id = 'documents');
+
+-- Allow updates
+CREATE POLICY "Allow public updates to documents bucket"
+ON storage.objects FOR UPDATE
+USING (bucket_id = 'documents');
+
+-- Allow deletes
+CREATE POLICY "Allow public deletes from documents bucket"
+ON storage.objects FOR DELETE
+USING (bucket_id = 'documents');
+```
+
+---
+
+**Issue**: File upload fails with "File size too large"
+
+**Solution**: Increase bucket size limit in Supabase Dashboard → Storage → documents bucket → Settings
+
+---
+
 ## Next Steps
 
 Once setup is complete:

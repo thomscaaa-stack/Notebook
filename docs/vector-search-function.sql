@@ -1,15 +1,22 @@
-/**
- * Vector Search RPC Function (Optional)
- *
- * This function provides more efficient vector similarity search.
- * Run this in Supabase SQL Editor for better performance.
- *
- * The API will fall back to direct queries if this function doesn't exist.
- */
+-- ============================================
+-- Vector Search Function for RAG
+-- ============================================
+-- This function performs cosine similarity search on embeddings
+-- to find the most relevant note/document chunks for a given query.
+--
+-- Usage:
+--   SELECT * FROM search_similar_chunks('[0.1, 0.2, ...]'::vector, 5);
+--
+-- Returns:
+--   - note_id: UUID of the note/document
+--   - note_title: Title of the note/document
+--   - chunk_text: The relevant text chunk
+--   - similarity: Cosine similarity score (1 = perfect match, 0 = no match)
+-- ============================================
 
 CREATE OR REPLACE FUNCTION search_similar_chunks(
   query_embedding vector(1536),
-  match_count integer DEFAULT 5
+  match_count int DEFAULT 5
 )
 RETURNS TABLE (
   note_id uuid,
@@ -17,10 +24,8 @@ RETURNS TABLE (
   chunk_text text,
   similarity float
 )
-LANGUAGE plpgsql
+LANGUAGE sql STABLE
 AS $$
-BEGIN
-  RETURN QUERY
   SELECT
     ne.note_id,
     n.title as note_title,
@@ -30,8 +35,8 @@ BEGIN
   JOIN notes n ON ne.note_id = n.id
   ORDER BY ne.embedding <=> query_embedding
   LIMIT match_count;
-END;
 $$;
 
--- Example usage:
--- SELECT * FROM search_similar_chunks('[0.1, 0.2, ...]'::vector(1536), 5);
+-- Add helpful comment
+COMMENT ON FUNCTION search_similar_chunks IS
+  'Performs vector similarity search on note embeddings using cosine distance. Returns most relevant chunks with their source note metadata.';

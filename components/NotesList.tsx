@@ -1,20 +1,23 @@
 /**
  * NotesList Component
  *
- * Displays list of all notes in the sidebar.
+ * Displays list of all notes and uploaded documents in the sidebar.
  * Features:
  * - Sorted by most recent
  * - Create new note button
- * - Note selection
+ * - Upload file button
+ * - Note/document selection
  * - Auto-refresh on changes
+ * - File type icons for documents
  *
  * @module components/NotesList
  */
 
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useRef } from 'react'
 import { Note } from '@/lib/supabase'
+import { getFileIcon } from '@/lib/fileUtils'
 
 interface NotesListProps {
   selectedNoteId: string | null
@@ -23,35 +26,57 @@ interface NotesListProps {
   refreshTrigger: number
 }
 
+interface Document extends Note {
+  type: 'note' | 'document'
+  file_type?: string
+  original_filename?: string
+}
+
 export default function NotesList({
   selectedNoteId,
   onNoteSelect,
   onNoteCreated,
   refreshTrigger,
 }: NotesListProps) {
-  const [notes, setNotes] = useState<Note[]>([])
+  const [items, setItems] = useState<Document[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
+  const [uploading, setUploading] = useState(false)
+  const fileInputRef = useRef<HTMLInputElement>(null)
 
   /**
-   * Fetch notes from API
+   * Fetch notes and documents from API
    */
-  const fetchNotes = async () => {
+  const fetchItems = async () => {
     try {
       setLoading(true)
       setError(null)
 
-      const response = await fetch('/api/notes')
-      if (!response.ok) {
-        throw new Error('Failed to fetch notes')
+      // Fetch both notes and documents
+      const [notesRes, docsRes] = await Promise.all([
+        fetch('/api/notes'),
+        fetch('/api/documents')
+      ])
+
+      if (!notesRes.ok || !docsRes.ok) {
+        throw new Error('Failed to fetch items')
       }
 
-      const data = await response.json()
-      setNotes(data.notes)
+      const notesData = await notesRes.json()
+      const docsData = await docsRes.json()
+
+      // Combine and sort by created_at
+      const notes = notesData.notes.map((n: Note) => ({ ...n, type: 'note' as const }))
+      const docs = docsData.documents.map((d: any) => ({ ...d, type: 'document' as const }))
+      const combined = [...notes, ...docs].sort((a, b) =>
+        new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+      )
+
+      setItems(combined)
     } catch (err) {
-      console.error('Error fetching notes:', err)
-      setError('Failed to load notes')
+      console.error('Error fetching items:', err)
+      setError('Failed to load notes and documents')
     } finally {
       setLoading(false)
     }
@@ -81,7 +106,7 @@ export default function NotesList({
 
       const newNote = await response.json()
       onNoteCreated(newNote.id)
-      fetchNotes() // Refresh list
+      fetchItems() // Refresh list
     } catch (err) {
       console.error('Error creating note:', err)
       setError('Failed to create note')
@@ -109,9 +134,56 @@ export default function NotesList({
     })
   }
 
-  // Fetch notes on mount and when refreshTrigger changes
+  /**
+   * Handle file upload
+   */
+  const handleFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    if (!file) return
+
+    try {
+      setUploading(true)
+      setError(null)
+
+      const formData = new FormData()
+      formData.append('file', file)
+
+      const response = await fetch('/api/documents', {
+        method: 'POST',
+        body: formData,
+      })
+
+      if (!response.ok) {
+        const errorData = await response.json()
+        throw new Error(errorData.error || 'Failed to upload file')
+      }
+
+      const result = await response.json()
+      onNoteCreated(result.document.id)
+      fetchItems() // Refresh list
+
+      // Reset file input
+      if (fileInputRef.current) {
+        fileInputRef.current.value = ''
+      }
+    } catch (err) {
+      console.error('Error uploading file:', err)
+      setError(err instanceof Error ? err.message : 'Failed to upload file')
+    } finally {
+      setUploading(false)
+    }
+  }
+
+  /**
+   * Trigger file input click
+   */
+  const handleUploadClick = () => {
+    fileInputRef.current?.click()
+  }
+
+  // Fetch items on mount and when refreshTrigger changes
   useEffect(() => {
-    fetchNotes()
+    fetchItems()
   }, [refreshTrigger])
 
   return (
@@ -119,13 +191,33 @@ export default function NotesList({
       {/* Header */}
       <div className="p-4 border-b border-gray-200">
         <h1 className="text-xl font-bold text-gray-900 mb-3">Notes</h1>
+
+        {/* New Note Button */}
         <button
           onClick={handleCreateNote}
           disabled={creating}
-          className="w-full px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors disabled:bg-blue-400 disabled:cursor-not-allowed"
+          className="w-full px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors disabled:bg-blue-400 disabled:cursor-not-allowed mb-2"
         >
           {creating ? 'Creating...' : '+ New Note'}
         </button>
+
+        {/* Upload File Button */}
+        <button
+          onClick={handleUploadClick}
+          disabled={uploading}
+          className="w-full px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors disabled:bg-green-400 disabled:cursor-not-allowed"
+        >
+          {uploading ? 'Uploading...' : '📎 Upload File'}
+        </button>
+
+        {/* Hidden file input */}
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".pdf,.docx,.doc,.xlsx,.xls,.pptx,.ppt,.txt"
+          onChange={handleFileUpload}
+          className="hidden"
+        />
       </div>
 
       {/* Error Message */}
@@ -135,50 +227,65 @@ export default function NotesList({
         </div>
       )}
 
-      {/* Notes List */}
+      {/* Items List */}
       <div className="flex-1 overflow-y-auto">
         {loading ? (
           <div className="p-4 text-center text-gray-500">
-            <p>Loading notes...</p>
+            <p>Loading...</p>
           </div>
-        ) : notes.length === 0 ? (
+        ) : items.length === 0 ? (
           <div className="p-4 text-center text-gray-500">
-            <p className="mb-2">No notes yet</p>
-            <p className="text-sm">Create your first note to get started!</p>
+            <p className="mb-2">No notes or documents yet</p>
+            <p className="text-sm">Create a note or upload a file to get started!</p>
           </div>
         ) : (
           <div className="divide-y divide-gray-100">
-            {notes.map((note) => (
+            {items.map((item) => (
               <button
-                key={note.id}
-                onClick={() => onNoteSelect(note.id)}
+                key={item.id}
+                onClick={() => onNoteSelect(item.id)}
                 className={`w-full text-left p-4 hover:bg-gray-50 transition-colors ${
-                  selectedNoteId === note.id ? 'bg-blue-50 border-l-4 border-blue-600' : ''
+                  selectedNoteId === item.id ? 'bg-blue-50 border-l-4 border-blue-600' : ''
                 }`}
               >
-                <h3 className="font-medium text-gray-900 truncate mb-1">
-                  {note.title}
-                </h3>
-                <p className="text-xs text-gray-500">
-                  {formatDate(note.created_at)}
-                </p>
-                {note.tags && note.tags.length > 0 && (
-                  <div className="flex flex-wrap gap-1 mt-2">
-                    {note.tags.slice(0, 3).map((tag) => (
-                      <span
-                        key={tag}
-                        className="px-2 py-0.5 text-xs bg-gray-100 text-gray-600 rounded"
-                      >
-                        {tag}
-                      </span>
-                    ))}
-                    {note.tags.length > 3 && (
-                      <span className="px-2 py-0.5 text-xs text-gray-400">
-                        +{note.tags.length - 3}
-                      </span>
+                <div className="flex items-start gap-2">
+                  {/* Icon */}
+                  {item.type === 'document' && item.file_type && (
+                    <span className="text-lg" title={item.file_type}>
+                      {getFileIcon(item.file_type as any)}
+                    </span>
+                  )}
+                  <div className="flex-1 min-w-0">
+                    <h3 className="font-medium text-gray-900 truncate mb-1">
+                      {item.title}
+                    </h3>
+                    {item.type === 'document' && item.original_filename && (
+                      <p className="text-xs text-gray-400 truncate">
+                        {item.original_filename}
+                      </p>
+                    )}
+                    <p className="text-xs text-gray-500">
+                      {formatDate(item.created_at)}
+                    </p>
+                    {item.tags && item.tags.length > 0 && (
+                      <div className="flex flex-wrap gap-1 mt-2">
+                        {item.tags.slice(0, 3).map((tag) => (
+                          <span
+                            key={tag}
+                            className="px-2 py-0.5 text-xs bg-gray-100 text-gray-600 rounded"
+                          >
+                            {tag}
+                          </span>
+                        ))}
+                        {item.tags.length > 3 && (
+                          <span className="px-2 py-0.5 text-xs text-gray-400">
+                            +{item.tags.length - 3}
+                          </span>
+                        )}
+                      </div>
                     )}
                   </div>
-                )}
+                </div>
               </button>
             ))}
           </div>

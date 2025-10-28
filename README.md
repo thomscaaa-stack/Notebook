@@ -13,17 +13,24 @@ A modern note-taking app that combines Notion's markdown editor with NotebookLM'
 - Tag organization
 - Full markdown support with code highlighting
 
+### Document Upload & Text Extraction
+- **Upload documents**: PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx), and text files
+- **Automatic text extraction**: Extracts readable text from uploaded files
+- **Searchable content**: AI can search across both notes and documents
+- **File management**: Download original files anytime
+- **Smart icons**: Visual indicators for different file types (📄 PDF, 📝 Word, 📊 Excel, 📽️ PowerPoint)
+
 ### AI Chat Assistant
-- Ask questions about your notes
+- Ask questions about your notes **and documents**
 - Semantic search using vector embeddings
 - GPT-4 powered responses
-- Source citations with clickable links
+- Source citations with clickable links (works for both notes and documents)
 - Conversation history
 
 ### Smart Search (RAG)
-- Automatically chunks and embeds your notes
+- Automatically chunks and embeds your notes and documents
 - Vector similarity search finds relevant content
-- Works across all your notes simultaneously
+- Works across all your notes and documents simultaneously
 - No manual indexing required
 
 ---
@@ -46,7 +53,8 @@ npm install
 **2. Set up Supabase**
 - Create a new Supabase project
 - Enable the `vector` extension (Database → Extensions)
-- Run the SQL migration from `docs/SETUP.md`
+- Run the SQL migrations from `docs/SETUP.md` (includes document upload support)
+- Run the `search_similar_chunks` function from `docs/vector-search-function.sql`
 - Copy your project URL and anon key
 
 **3. Get OpenAI API key**
@@ -87,9 +95,9 @@ Open [http://localhost:3000](http://localhost:3000)
 └─────────────────────────────────────────────────┘
 ```
 
-1. **Left**: Browse and create notes
-2. **Center**: Write in markdown with live preview
-3. **Right**: Chat with AI about your notes
+1. **Left**: Browse notes, upload documents
+2. **Center**: Write in markdown or view uploaded documents
+3. **Right**: Chat with AI about your notes and documents
 
 ### Under the Hood
 
@@ -99,12 +107,19 @@ Open [http://localhost:3000](http://localhost:3000)
 3. Each chunk is converted to a vector embedding via OpenAI
 4. Embeddings are stored for semantic search
 
+**When you upload a document:**
+1. File is validated (type and size checks)
+2. Text is extracted based on file type (PDF, Word, Excel, etc.)
+3. Original file is stored in Supabase Storage
+4. Extracted text is chunked and embedded (same as notes)
+5. Document appears in sidebar with file type icon
+
 **When you ask a question:**
 1. Your question is converted to a vector
-2. Similar note chunks are found using vector search
+2. Similar chunks are found using vector search (searches both notes AND documents)
 3. Relevant chunks are sent to GPT-4 with your question
-4. AI responds with citations to source notes
-5. Click citations to jump to that note
+4. AI responds with citations to source notes/documents
+5. Click citations to view the note or document
 
 This is called **RAG (Retrieval-Augmented Generation)** - the AI answers based on your actual notes, not general knowledge.
 
@@ -120,6 +135,29 @@ This is called **RAG (Retrieval-Augmented Generation)** - the AI answers based o
 4. Add tags by typing in the tag field
 5. Toggle "Preview" to see rendered markdown
 6. Everything auto-saves
+
+### Uploading Documents
+
+1. Click "📎 Upload File" in sidebar
+2. Select a document (PDF, Word, Excel, PowerPoint, or text file)
+3. File is processed automatically:
+   - Text extracted from the document
+   - Original file stored in cloud
+   - Made searchable by AI
+4. Document appears in sidebar with icon (📄 for PDF, 📝 for Word, etc.)
+5. Click to view extracted text
+6. Download original file anytime with "⬇ Download Original" button
+
+**Supported formats:**
+- PDF (`.pdf`)
+- Word (`.docx`, `.doc`)
+- Excel (`.xlsx`, `.xls`)
+- PowerPoint (`.pptx`, `.ppt`)
+- Text (`.txt`)
+
+**Limits:**
+- Maximum file size: 10 MB
+- Text extraction may be partial for scanned PDFs
 
 ### Asking Questions
 

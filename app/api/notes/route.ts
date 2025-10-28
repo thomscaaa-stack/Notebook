@@ -28,6 +28,7 @@ export async function GET() {
     const { data: notes, error } = await supabase
       .from('notes')
       .select('id, title, tags, created_at, updated_at')
+      .eq('type', 'note')  // Only fetch notes, not documents
       .order('created_at', { ascending: false })
 
     if (error) {
@@ -111,6 +112,7 @@ export async function POST(request: NextRequest) {
         title: title.trim(),
         content,
         tags,
+        type: 'note',  // Explicitly set type to 'note'
       })
       .select()
       .single()

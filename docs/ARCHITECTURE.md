@@ -7,10 +7,11 @@ This is a note-taking application that combines a Notion-like markdown editor wi
 ### Core Capabilities
 
 1. **Note Management**: Create, read, update, and delete markdown notes
-2. **Markdown Editing**: Rich text editing with live preview
-3. **AI Chat**: Conversational interface powered by GPT-4
-4. **Semantic Search**: Vector similarity search to find relevant note content
-5. **Source Citations**: Clickable references to notes used in AI responses
+2. **Document Upload**: Upload and extract text from PDF, Word, Excel, PowerPoint, and text files
+3. **Markdown Editing**: Rich text editing with live preview
+4. **AI Chat**: Conversational interface powered by GPT-4
+5. **Semantic Search**: Vector similarity search across notes and documents
+6. **Source Citations**: Clickable references to notes/documents used in AI responses
 
 ---
 
@@ -29,15 +30,32 @@ Trigger Background Embedding Job
     ↓
 Ready for AI Search
 
+User Uploads Document
+    ↓
+1. Validate file (type, size)
+2. Extract text based on file type
+   - PDF: pdf-parse library
+   - Word: mammoth library
+   - Excel: xlsx library (all sheets)
+   - PowerPoint: jszip (extract XML text)
+   - Text: buffer to string
+    ↓
+3. Upload original file to Supabase Storage
+4. Save to database (notes table with type='document')
+5. Trigger background embedding job
+    ↓
+Ready for AI Search (same as notes)
+
 User Asks Question in Chat
     ↓
 1. Generate question embedding
 2. Vector similarity search (pgvector cosine)
+   - Searches BOTH notes AND documents
 3. Retrieve top K relevant chunks
     ↓
 Send to GPT-4:
   - System prompt
-  - Retrieved context chunks
+  - Retrieved context chunks (from notes and documents)
   - User question
   - Conversation history
     ↓
@@ -45,6 +63,98 @@ GPT-4 generates response with citations
     ↓
 Display with clickable source links
 ```
+
+---
+
+## Text Extraction Pipeline
+
+### Supported File Types
+
+| File Type | Extensions | Library | Notes |
+|-----------|------------|---------|-------|
+| **PDF** | `.pdf` | `pdf-parse` | Extracts plain text; limited OCR for scanned PDFs |
+| **Word** | `.docx`, `.doc` | `mammoth` | Extracts text and preserves basic formatting |
+| **Excel** | `.xlsx`, `.xls` | `xlsx` | Extracts all sheets with cell values |
+| **PowerPoint** | `.pptx`, `.ppt` | `jszip` | Extracts slide text from XML |
+| **Text** | `.txt` | Native | Direct buffer-to-string conversion |
+
+### Extraction Process
+
+**File Upload Flow**:
+1. **Validation**:
+   - Check file type against allowed list
+   - Verify file size <= 10 MB
+   - Reject unsupported formats
+
+2. **Text Extraction** (`/lib/textExtraction.ts`):
+   ```typescript
+   switch (fileType) {
+     case 'pdf':
+       // Use pdf-parse to extract text pages
+       const pdfData = await pdfParse(buffer)
+       return pdfData.text
+
+     case 'docx':
+       // Use mammoth to convert to plain text
+       const result = await mammoth.extractRawText({ buffer })
+       return result.value
+
+     case 'xlsx':
+       // Parse workbook and extract all sheets
+       const workbook = XLSX.read(buffer)
+       const sheets = workbook.SheetNames.map(name =>
+         XLSX.utils.sheet_to_txt(workbook.Sheets[name])
+       )
+       return sheets.join('\n\n')
+
+     case 'pptx':
+       // Extract from XML files inside ZIP
+       const zip = await JSZip.loadAsync(buffer)
+       const slideTexts = await Promise.all(
+         zip.file(/slide\d+\.xml/).map(file =>
+           file.async('string').then(extractTextFromXML)
+         )
+       )
+       return slideTexts.join('\n\n')
+
+     case 'txt':
+       return buffer.toString('utf-8')
+   }
+   ```
+
+3. **Storage**:
+   - Original file uploaded to Supabase Storage bucket `documents`
+   - Path format: `user-{timestamp}-{filename}`
+   - Public URL generated for download access
+
+4. **Database Entry**:
+   - Insert into `notes` table with `type='document'`
+   - Store extracted text in `content` field
+   - Store file metadata (size, type, original filename)
+   - Set `extraction_status`: `success`, `partial`, or `failed`
+
+5. **Embedding Generation**:
+   - Same pipeline as notes (chunking + OpenAI embeddings)
+   - Chunks stored in `note_embeddings` table
+   - Linked via `note_id` foreign key
+
+### Extraction Status Codes
+
+- **`success`**: All text extracted successfully
+- **`partial`**: Some content extracted (e.g., scanned PDF with limited OCR, corrupted Excel cells)
+- **`failed`**: Extraction failed but file still stored (can be re-processed later)
+
+### Error Handling
+
+**File Upload Errors**:
+- Invalid file type → 400 error with supported types
+- File too large → 413 error
+- Storage failure → 500 error, file not saved
+
+**Extraction Errors**:
+- Extraction fails → Document still saved with `extraction_status='failed'`
+- Empty extraction → Saved with warning, no embeddings generated
+- Partial extraction → Saved with `extraction_status='partial'`, embeddings generated for extracted text
 
 ---
 
@@ -127,30 +237,67 @@ Display with clickable source links
 ### Tables
 
 #### `notes`
-Primary table for storing user notes.
+Primary table for storing both user notes AND uploaded documents (unified table approach).
 
 ```sql
 CREATE TABLE notes (
+  -- Core fields (both notes and documents)
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   title TEXT NOT NULL,
   content TEXT NOT NULL DEFAULT '',
   tags TEXT[] DEFAULT '{}',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+  -- Type discriminator
+  type TEXT NOT NULL DEFAULT 'note' CHECK (type IN ('note', 'document')),
+
+  -- Document-specific fields (NULL for notes)
+  file_type TEXT CHECK (file_type IN ('pdf', 'docx', 'xlsx', 'pptx', 'txt', 'doc', 'xls', 'ppt')),
+  file_url TEXT,
+  original_filename TEXT,
+  file_size_bytes BIGINT,
+  extraction_status TEXT DEFAULT 'pending' CHECK (extraction_status IN ('pending', 'success', 'failed', 'partial'))
 );
 
--- Index for faster queries
+-- Indexes for faster queries
 CREATE INDEX idx_notes_created_at ON notes(created_at DESC);
 CREATE INDEX idx_notes_tags ON notes USING GIN(tags);
+CREATE INDEX idx_notes_type ON notes(type);
+CREATE INDEX idx_notes_type_created ON notes(type, created_at DESC);
 ```
 
-**Fields**:
+**Core Fields** (both notes and documents):
 - `id`: UUID, primary key
-- `title`: Note title (required)
-- `content`: Markdown content
-- `tags`: Array of tag strings for basic organization
+- `title`: Note/document title (required)
+- `content`: Markdown content (notes) or extracted text (documents)
+- `tags`: Array of tag strings for organization
 - `created_at`: Auto-set timestamp
 - `updated_at`: Updated on every edit
+
+**Type Discriminator**:
+- `type`: Either 'note' or 'document'
+  - Notes: User-created markdown content
+  - Documents: Uploaded files with extracted text
+
+**Document-Specific Fields** (NULL for notes):
+- `file_type`: File extension (pdf, docx, xlsx, pptx, txt)
+- `file_url`: Public URL to original file in Supabase Storage
+- `original_filename`: Original uploaded filename
+- `file_size_bytes`: File size in bytes
+- `extraction_status`: Text extraction result
+  - `pending`: Extraction in progress
+  - `success`: All text extracted
+  - `partial`: Some text extracted (e.g., scanned PDFs)
+  - `failed`: Extraction failed
+
+**Design Decision**: Single table vs separate tables
+- **Chosen**: Single `notes` table with `type` discriminator
+- **Why**:
+  - Simpler queries (no UNION needed)
+  - Embeddings can reference both via same foreign key
+  - Tags and metadata work the same way
+  - Easier to display mixed list in UI
 
 #### `note_embeddings`
 Stores vector embeddings for semantic search.
@@ -186,8 +333,76 @@ CREATE INDEX idx_embeddings_note_id ON note_embeddings(note_id);
 - `created_at`: When embedding was created
 
 **Relationships**:
-- One note → Many embeddings (1:N)
-- Delete note → Cascade delete all embeddings
+- One note/document → Many embeddings (1:N)
+- Delete note/document → Cascade delete all embeddings
+- Delete document → Trigger deletes file from Storage
+
+### Storage
+
+#### Supabase Storage Bucket: `documents`
+
+**Configuration**:
+```sql
+INSERT INTO storage.buckets (id, name, public)
+VALUES ('documents', 'documents', true);
+```
+
+**Bucket Settings**:
+- **Public**: Yes (files accessible via public URLs)
+- **Max file size**: 10 MB (configurable)
+- **Allowed file types**: PDF, DOCX, XLSX, PPTX, TXT
+
+**Storage Policies**:
+```sql
+-- Allow public read access
+CREATE POLICY "Public read access"
+ON storage.objects FOR SELECT
+USING (bucket_id = 'documents');
+
+-- Allow authenticated insert
+CREATE POLICY "Authenticated insert"
+ON storage.objects FOR INSERT
+WITH CHECK (bucket_id = 'documents');
+
+-- Allow authenticated delete
+CREATE POLICY "Authenticated delete"
+ON storage.objects FOR DELETE
+USING (bucket_id = 'documents');
+```
+
+**File Path Format**:
+```
+documents/{timestamp}-{sanitized-filename}
+Example: documents/1704990600000-quarterly-report.pdf
+```
+
+**Automatic Cleanup Trigger**:
+```sql
+CREATE OR REPLACE FUNCTION delete_document_file()
+RETURNS TRIGGER AS $$
+BEGIN
+  -- Delete file from storage when document is deleted
+  IF OLD.type = 'document' AND OLD.file_url IS NOT NULL THEN
+    PERFORM storage.delete_object(
+      'documents',
+      substring(OLD.file_url from 'documents/.*')
+    );
+  END IF;
+  RETURN OLD;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER trigger_delete_document_file
+BEFORE DELETE ON notes
+FOR EACH ROW
+EXECUTE FUNCTION delete_document_file();
+```
+
+**Benefits**:
+- Original files preserved for download
+- Automatic cleanup prevents orphaned files
+- Public URLs for easy sharing
+- Integrated with Postgres (same database)
 
 ### pgvector Configuration
 
@@ -210,95 +425,32 @@ All endpoints are Next.js 14 App Router route handlers.
 
 ### Notes API
 
-#### `POST /api/notes`
-Create a new note.
+See [API.md](./API.md) for complete endpoint documentation. Key endpoints:
 
-**Request**:
-```json
-{
-  "title": "My Note",
-  "content": "Note content in markdown",
-  "tags": ["work", "ideas"]
-}
-```
+- `POST /api/notes` - Create note
+- `GET /api/notes` - List all notes
+- `GET /api/notes/[id]` - Get single note
+- `PUT /api/notes/[id]` - Update note
+- `DELETE /api/notes/[id]` - Delete note
 
-**Response**:
-```json
-{
-  "id": "uuid",
-  "title": "My Note",
-  "content": "...",
-  "tags": ["work", "ideas"],
-  "created_at": "2025-01-15T...",
-  "updated_at": "2025-01-15T..."
-}
-```
+### Documents API
 
-**Side Effect**: Triggers async embedding generation
+See [API.md](./API.md) for complete endpoint documentation. Key endpoints:
 
----
+- `POST /api/documents` - Upload document (multipart/form-data)
+  - Validates file type and size
+  - Extracts text based on file type
+  - Uploads to Supabase Storage
+  - Creates database entry
+  - Triggers embedding generation
 
-#### `GET /api/notes`
-List all notes (sorted by most recent).
+- `GET /api/documents` - List all documents
+- `GET /api/documents/[id]` - Get single document
+- `DELETE /api/documents/[id]` - Delete document
+  - Removes from database
+  - Trigger automatically deletes file from Storage
 
-**Response**:
-```json
-{
-  "notes": [
-    { "id": "...", "title": "...", "created_at": "..." },
-    ...
-  ]
-}
-```
-
----
-
-#### `GET /api/notes/[id]`
-Get single note by ID.
-
-**Response**:
-```json
-{
-  "id": "uuid",
-  "title": "...",
-  "content": "...",
-  "tags": [...],
-  "created_at": "...",
-  "updated_at": "..."
-}
-```
-
----
-
-#### `PUT /api/notes/[id]`
-Update existing note.
-
-**Request**:
-```json
-{
-  "title": "Updated Title",
-  "content": "Updated content",
-  "tags": ["new", "tags"]
-}
-```
-
-**Response**: Updated note object
-
-**Side Effect**:
-- Delete old embeddings
-- Generate new embeddings
-
----
-
-#### `DELETE /api/notes/[id]`
-Delete a note.
-
-**Response**:
-```json
-{ "success": true }
-```
-
-**Side Effect**: Cascade deletes embeddings
+- `POST /api/test-extract` - Test text extraction (debugging endpoint)
 
 ---
 
@@ -459,15 +611,19 @@ Generate embeddings for a note (called internally).
 ### Key Components
 
 **`NotesList`** (`/components/NotesList.tsx`)
-- Fetches notes from `/api/notes`
-- Displays as sorted list
-- Handles note selection
+- Fetches notes from `/api/notes` and documents from `/api/documents`
+- Combines and sorts by creation date
+- Displays with file type icons for documents
+- Handles note/document selection
 - "New Note" button
+- "Upload File" button with hidden file input
 
 **`MarkdownEditor`** (`/components/MarkdownEditor.tsx`)
-- Textarea for editing
-- Toggle between edit/preview modes
-- Auto-save on blur (debounced)
+- **For notes**: Textarea for editing, toggle between edit/preview modes
+- **For documents**: Read-only view of extracted text
+- Auto-save on blur (debounced, notes only)
+- Download button for documents (links to file_url)
+- File metadata display (size, filename, extraction status)
 - Syntax highlighting for code blocks
 
 **`AIChat`** (`/components/AIChat.tsx`)
@@ -560,7 +716,8 @@ Generate embeddings for a note (called internally).
 - User authentication
 - Note sharing/collaboration
 - Rich text editor (TipTap/Lexical)
-- File/image uploads
+- Image uploads and OCR
+- Advanced document processing (tables, charts extraction)
 
 **Phase 3**:
 - Folders/nested organization

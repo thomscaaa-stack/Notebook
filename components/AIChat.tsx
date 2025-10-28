@@ -158,7 +158,7 @@ export default function AIChat({ onNoteSelect }: AIChatProps) {
               />
             </svg>
             <p className="mb-2">Ask me anything!</p>
-            <p className="text-sm">I can search your notes and answer questions.</p>
+            <p className="text-sm">I can search your notes and documents to answer questions.</p>
           </div>
         ) : (
           messages.map((message, index) => (
@@ -242,7 +242,7 @@ export default function AIChat({ onNoteSelect }: AIChatProps) {
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder="Ask about your notes..."
+            placeholder="Ask about your notes and documents..."
             rows={3}
             className="flex-1 px-3 py-2 border border-gray-300 rounded-lg resize-none outline-none focus:border-blue-500"
           />

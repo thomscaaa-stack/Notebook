@@ -17,6 +17,16 @@ import { useEffect, useState, useCallback } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Note } from '@/lib/supabase'
+import { getFileIcon } from '@/lib/fileUtils'
+
+interface Document extends Note {
+  type?: 'note' | 'document'
+  file_type?: string
+  original_filename?: string
+  file_url?: string
+  file_size_bytes?: number
+  extraction_status?: string
+}
 
 interface MarkdownEditorProps {
   noteId: string | null
@@ -27,7 +37,7 @@ export default function MarkdownEditor({
   noteId,
   onNoteDeleted,
 }: MarkdownEditorProps) {
-  const [note, setNote] = useState<Note | null>(null)
+  const [note, setNote] = useState<Document | null>(null)
   const [title, setTitle] = useState('')
   const [content, setContent] = useState('')
   const [tags, setTags] = useState<string[]>([])
@@ -97,27 +107,40 @@ export default function MarkdownEditor({
   )
 
   /**
-   * Delete note
+   * Delete note or document
    */
   const handleDelete = async () => {
-    if (!noteId || !confirm('Are you sure you want to delete this note?')) {
+    if (!noteId || !note) return
+
+    const itemType = note.type === 'document' ? 'document' : 'note'
+    if (!confirm(`Are you sure you want to delete this ${itemType}?`)) {
       return
     }
 
     try {
-      const response = await fetch(`/api/notes/${noteId}`, {
+      const endpoint = note.type === 'document' ? `/api/documents/${noteId}` : `/api/notes/${noteId}`
+      const response = await fetch(endpoint, {
         method: 'DELETE',
       })
 
       if (!response.ok) {
-        throw new Error('Failed to delete note')
+        throw new Error(`Failed to delete ${itemType}`)
       }
 
       onNoteDeleted()
     } catch (err) {
-      console.error('Error deleting note:', err)
-      setError('Failed to delete note')
+      console.error('Error deleting:', err)
+      setError(`Failed to delete ${itemType}`)
     }
+  }
+
+  /**
+   * Format file size for display
+   */
+  const formatFileSize = (bytes: number) => {
+    if (bytes < 1024) return `${bytes} B`
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
   }
 
   /**
@@ -208,46 +231,67 @@ export default function MarkdownEditor({
     )
   }
 
+  const isDocument = note?.type === 'document'
+
   return (
     <div className="flex flex-col h-full">
       {/* Header */}
       <div className="p-4 border-b border-gray-200 flex items-center justify-between">
         <div className="flex-1 flex items-center gap-3">
+          {isDocument && note.file_type && (
+            <span className="text-2xl" title={note.file_type}>
+              {getFileIcon(note.file_type as any)}
+            </span>
+          )}
           <input
             type="text"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             className="text-2xl font-bold border-none outline-none flex-1"
-            placeholder="Untitled Note"
+            placeholder={isDocument ? 'Document Title' : 'Untitled Note'}
+            disabled={isDocument}
           />
           {saving && (
             <span className="text-sm text-gray-400">Saving...</span>
           )}
         </div>
         <div className="flex items-center gap-2">
-          {/* Mode Toggle */}
-          <div className="flex bg-gray-100 rounded-lg p-1">
-            <button
-              onClick={() => setMode('edit')}
-              className={`px-3 py-1 rounded ${
-                mode === 'edit'
-                  ? 'bg-white shadow-sm'
-                  : 'text-gray-600 hover:text-gray-900'
-              }`}
+          {/* Download Button (Documents only) */}
+          {isDocument && note.file_url && (
+            <a
+              href={note.file_url}
+              download={note.original_filename}
+              className="px-3 py-1 bg-blue-600 text-white rounded hover:bg-blue-700 transition-colors"
             >
-              Edit
-            </button>
-            <button
-              onClick={() => setMode('preview')}
-              className={`px-3 py-1 rounded ${
-                mode === 'preview'
-                  ? 'bg-white shadow-sm'
-                  : 'text-gray-600 hover:text-gray-900'
-              }`}
-            >
-              Preview
-            </button>
-          </div>
+              ⬇ Download Original
+            </a>
+          )}
+
+          {/* Mode Toggle (Notes only) */}
+          {!isDocument && (
+            <div className="flex bg-gray-100 rounded-lg p-1">
+              <button
+                onClick={() => setMode('edit')}
+                className={`px-3 py-1 rounded ${
+                  mode === 'edit'
+                    ? 'bg-white shadow-sm'
+                    : 'text-gray-600 hover:text-gray-900'
+                }`}
+              >
+                Edit
+              </button>
+              <button
+                onClick={() => setMode('preview')}
+                className={`px-3 py-1 rounded ${
+                  mode === 'preview'
+                    ? 'bg-white shadow-sm'
+                    : 'text-gray-600 hover:text-gray-900'
+                }`}
+              >
+                Preview
+              </button>
+            </div>
+          )}
 
           {/* Delete Button */}
           <button
@@ -259,6 +303,31 @@ export default function MarkdownEditor({
         </div>
       </div>
 
+      {/* Document Metadata (Documents only) */}
+      {isDocument && (
+        <div className="px-4 py-2 bg-gray-50 border-b border-gray-200 text-sm text-gray-600">
+          <div className="flex items-center gap-4">
+            {note.original_filename && (
+              <span>📎 {note.original_filename}</span>
+            )}
+            {note.file_size_bytes && (
+              <span>📏 {formatFileSize(note.file_size_bytes)}</span>
+            )}
+            {note.extraction_status && (
+              <span className={`px-2 py-0.5 rounded ${
+                note.extraction_status === 'success' ? 'bg-green-100 text-green-800' :
+                note.extraction_status === 'partial' ? 'bg-yellow-100 text-yellow-800' :
+                'bg-red-100 text-red-800'
+              }`}>
+                {note.extraction_status === 'success' ? '✓ Extracted' :
+                 note.extraction_status === 'partial' ? '⚠ Partial extraction' :
+                 '✗ Extraction failed'}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Tags */}
       <div className="p-4 border-b border-gray-200">
         <div className="flex flex-wrap gap-2 items-center">
@@ -268,27 +337,31 @@ export default function MarkdownEditor({
               className="inline-flex items-center gap-1 px-3 py-1 bg-blue-100 text-blue-800 rounded-full text-sm"
             >
               {tag}
-              <button
-                onClick={() => handleRemoveTag(tag)}
-                className="hover:text-blue-900"
-              >
-                ×
-              </button>
+              {!isDocument && (
+                <button
+                  onClick={() => handleRemoveTag(tag)}
+                  className="hover:text-blue-900"
+                >
+                  ×
+                </button>
+              )}
             </span>
           ))}
-          <input
-            type="text"
-            value={newTag}
-            onChange={(e) => setNewTag(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault()
-                handleAddTag()
-              }
-            }}
-            placeholder="Add tag..."
-            className="px-3 py-1 border border-gray-300 rounded-full text-sm outline-none focus:border-blue-500"
-          />
+          {!isDocument && (
+            <input
+              type="text"
+              value={newTag}
+              onChange={(e) => setNewTag(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  handleAddTag()
+                }
+              }}
+              placeholder="Add tag..."
+              className="px-3 py-1 border border-gray-300 rounded-full text-sm outline-none focus:border-blue-500"
+            />
+          )}
         </div>
       </div>
 
@@ -299,25 +372,48 @@ export default function MarkdownEditor({
         </div>
       )}
 
-      {/* Editor / Preview */}
+      {/* Editor / Preview / Document View */}
       <div className="flex-1 overflow-y-auto p-6">
-        {mode === 'edit' ? (
-          <textarea
-            value={content}
-            onChange={(e) => setContent(e.target.value)}
-            placeholder="Start writing in markdown..."
-            className="w-full h-full resize-none border-none outline-none font-mono text-sm"
-          />
-        ) : (
-          <div className="prose max-w-none">
+        {isDocument ? (
+          /* Document View (Read-only, styled like a document) */
+          <div className="max-w-4xl mx-auto">
             {content ? (
-              <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                {content}
-              </ReactMarkdown>
+              <div className="bg-white shadow-lg rounded-lg p-8 border border-gray-200">
+                <div className="prose prose-sm max-w-none">
+                  <div className="whitespace-pre-wrap leading-relaxed text-gray-800">
+                    {content}
+                  </div>
+                </div>
+              </div>
             ) : (
-              <p className="text-gray-400 italic">No content yet</p>
+              <div className="text-center py-12">
+                <p className="text-gray-400 italic">No extracted text available</p>
+                {note.extraction_status === 'failed' && (
+                  <p className="text-sm text-red-500 mt-2">Text extraction failed for this document</p>
+                )}
+              </div>
             )}
           </div>
+        ) : (
+          /* Note Editor/Preview */
+          mode === 'edit' ? (
+            <textarea
+              value={content}
+              onChange={(e) => setContent(e.target.value)}
+              placeholder="Start writing in markdown..."
+              className="w-full h-full resize-none border-none outline-none font-mono text-sm"
+            />
+          ) : (
+            <div className="prose max-w-none">
+              {content ? (
+                <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                  {content}
+                </ReactMarkdown>
+              ) : (
+                <p className="text-gray-400 italic">No content yet</p>
+              )}
+            </div>
+          )
         )}
       </div>
     </div>

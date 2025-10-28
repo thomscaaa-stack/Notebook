@@ -1,0 +1,12 @@
+{
+  "mcp.servers": {
+    "supabase": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@supabase/mcp-server-supabase",
+        "kgwgpirsacaetykqfzrf"
+      ]
+    }
+  }
+}
